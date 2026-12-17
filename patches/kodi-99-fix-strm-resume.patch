@@ -1,0 +1,79 @@
+--- a/xbmc/Application.cpp	2026-12-18 04:22:14.816540898 +0800
++++ b/xbmc/Application.cpp	2026-12-18 04:22:14.863542677 +0800
+@@ -2706,6 +2706,15 @@
+ 
+     if (gotPlayList)
+     {
++      if (pPlayList->size() == 1 && item.IsType(".strm"))
++      {
++        CFileItemPtr firstItem = (*pPlayList)[0];
++        firstItem->SetDynPath(firstItem->GetPath());
++        firstItem->SetPath(item.GetPath());
++        firstItem->m_lStartOffset = item.m_lStartOffset;
++        if (item.HasProperty("StartPercent"))
++          firstItem->SetProperty("StartPercent", item.GetProperty("StartPercent"));
++      }
+ 
+       if (iPlaylist != PLAYLIST_NONE)
+       {
+@@ -2718,7 +2727,7 @@
+       {
+         CLog::Log(LOGWARNING, "CApplication::PlayMedia called to play a playlist %s but no idea which playlist to use, playing first item", item.GetPath().c_str());
+         if(pPlayList->size())
+-          return PlayFile(*(*pPlayList)[0], "", false);
++          return PlayFile(*(*pPlayList)[0], player, false);
+       }
+     }
+   }
+--- a/xbmc/FileItem.cpp	2026-12-18 04:22:14.808540595 +0800
++++ b/xbmc/FileItem.cpp	2026-12-18 04:22:14.860542564 +0800
+@@ -3703,3 +3703,8 @@
+   }
+   return false;
+ }
++
++bool CFileItem::IsResumable() const
++{
++  return (!IsNFO() && !IsPlayList()) || IsType(".strm");
++}
+--- a/xbmc/FileItem.h	2026-12-18 04:22:14.806540519 +0800
++++ b/xbmc/FileItem.h	2026-12-18 04:22:14.859542526 +0800
+@@ -345,6 +345,12 @@
+    */
+   bool GetCurrentResumeTimeAndPartNumber(int64_t& startOffset, int& partNumber) const;
+ 
++  /*!
++   \brief Test if this item type can be resumed.
++   \return True if this item can be resumed, false otherwise.
++   */
++  bool IsResumable() const;
++
+   inline bool HasPictureInfoTag() const
+   {
+     return m_pictureInfoTag != NULL;
+--- a/xbmc/playlists/PlayList.cpp	2026-12-18 04:22:14.813540784 +0800
++++ b/xbmc/playlists/PlayList.cpp	2026-12-18 04:22:14.861542602 +0800
+@@ -475,6 +475,12 @@
+   {
+     (*playlist)[i]->SetDynPath((*playlist)[i]->GetPath());
+     (*playlist)[i]->SetPath(item->GetPath());
++    if (playlist->size() == 1)
++    {
++      (*playlist)[i]->m_lStartOffset = item->m_lStartOffset;
++      if (item->HasProperty("StartPercent"))
++        (*playlist)[i]->SetProperty("StartPercent", item->GetProperty("StartPercent"));
++    }
+   }
+ 
+   if (playlist->size() <= 0)
+--- a/xbmc/video/windows/GUIWindowVideoBase.cpp	2026-12-18 04:22:14.811540708 +0800
++++ b/xbmc/video/windows/GUIWindowVideoBase.cpp	2026-12-18 04:22:14.861542602 +0800
+@@ -579,7 +579,7 @@
+   startoffset = 0;
+   partNumber = 0;
+ 
+-  if (!item->IsNFO() && !item->IsPlayList())
++  if (!item->m_bIsFolder && item->IsResumable())
+   {
+     if (item->GetCurrentResumeTimeAndPartNumber(startoffset, partNumber))
+     {

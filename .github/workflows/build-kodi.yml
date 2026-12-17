@@ -1,0 +1,104 @@
+name: Build CoreELEC 9.2.8 Kodi (.strm resume fix)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-kodi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          sudo docker system prune -af || true
+          df -h
+
+      - name: Checkout fix-coreelec repository
+        uses: actions/checkout@v4
+
+      - name: Clone CoreELEC 9.2.8
+        run: |
+          mkdir -p work
+          git clone --depth 1 --branch 9.2.8 https://github.com/CoreELEC/CoreELEC.git work/CoreELEC
+          cd work/CoreELEC
+          HEAD_SHA="$(git rev-parse HEAD)"
+          echo "CoreELEC HEAD: ${HEAD_SHA}"
+          test "${HEAD_SHA}" = "bc9458ea2cb4385fa1704c5593cf639267aeca77"
+          mkdir -p sources
+
+      - name: Apply custom Kodi .strm resume patch into CoreELEC tree
+        run: |
+          mkdir -p work/CoreELEC/projects/Amlogic/patches/kodi
+          cp -v patches/kodi-99-fix-strm-resume.patch work/CoreELEC/projects/Amlogic/patches/kodi/
+
+      - name: Restore CoreELEC package sources cache
+        uses: actions/cache@v4
+        with:
+          path: work/CoreELEC/sources
+          key: ce-9.2.8-sources-${{ hashFiles('work/CoreELEC/packages/mediacenter/kodi/package.mk') }}
+          restore-keys: |
+            ce-9.2.8-sources-
+
+      - name: Build Ubuntu Bionic builder image
+        run: |
+          docker build \
+            --build-arg UID="$(id -u)" \
+            --build-arg GID="$(id -g)" \
+            -t ce928-bionic \
+            docker/
+
+      - name: Check deps, unpack Kodi (verify patch), and build Kodi
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}/work/CoreELEC:/work" \
+            -w /work \
+            -e PROJECT=Amlogic \
+            -e ARCH=arm \
+            ce928-bionic \
+            bash -lc '
+              set -euo pipefail
+              ./scripts/checkdeps
+              ./scripts/unpack kodi
+              CONCURRENCY_MAKE_LEVEL="$(nproc)" ./scripts/build kodi
+            '
+
+      - name: Collect and verify kodi.bin artifact
+        run: |
+          KODI_BIN="$(find work/CoreELEC/build.* -path '*/kodi-*/.install_pkg/usr/lib/kodi/kodi.bin' -type f | head -n 1)"
+          echo "Found kodi.bin: ${KODI_BIN}"
+          test -n "${KODI_BIN}" && test -f "${KODI_BIN}"
+          mkdir -p dist
+          cp -v "${KODI_BIN}" dist/kodi.bin
+          chmod 0755 dist/kodi.bin
+          ls -lh dist/kodi.bin
+          file dist/kodi.bin
+          readelf -h dist/kodi.bin | head -n 20
+          (cd dist && sha256sum kodi.bin > kodi.bin.sha256 && md5sum kodi.bin > kodi.bin.md5)
+          cat dist/kodi.bin.sha256 dist/kodi.bin.md5
+
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kodi-9.2.8-amlogic-arm-strm-resume
+          path: dist/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="kodi-9.2.8-strm-resume"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/kodi.bin dist/kodi.bin.sha256 dist/kodi.bin.md5 --clobber
+          else
+            gh release create "${TAG}" dist/kodi.bin dist/kodi.bin.sha256 dist/kodi.bin.md5 \
+              --title "CoreELEC 9.2.8 (Amlogic.arm) Kodi 18.9 .strm Resume Fix" \
+              --notes "Built from CoreELEC 9.2.8 (bc9458ea) with kodi-99-fix-strm-resume.patch (commit ${{ github.sha }})."
+          fi
